@@ -1,0 +1,75 @@
+const express = require('express');
+const WebSocket = require('ws');
+const http = require('http');
+
+const app = express();
+const server = http.createServer(app);
+const wss = new WebSocket.Server({ server });
+
+const sessions = {};
+
+wss.on('connection', function connection(ws, request) {
+    const url = new URL(request.url, `http://${request.headers.host}`);
+    const sessionId = url.searchParams.get('id');
+    
+    if (!sessionId) {
+        console.log('Failed to extract session ID.');
+        ws.close();
+        return;
+    }
+
+    if (!sessions[sessionId]) {
+        sessions[sessionId] = new Set();
+        console.log(`A client started a new session with ID: ${sessionId}`);
+    }
+
+    sessions[sessionId].add(ws);
+
+    ws.on('message', function incoming(data) {
+        if (data instanceof Buffer) {
+            // Convert buffer to string to see its content
+            data = data.toString();
+        }
+        try {
+            const message = JSON.parse(data);
+            switch (message.type) {
+                case 'offer':
+                case 'answer':
+                case 'ice-candidate':
+                    broadcastToSession(sessionId, message, ws);
+                    break;
+                case 'chat':
+                    // Ensure the message includes type when broadcasting
+                    console.log('Chat message received:', message.data);
+                    broadcastToSession(sessionId, message.data, ws);
+                    break;
+                default:
+                    console.log('Unknown message type:', message.type);
+            }
+        } catch (error) {
+            console.error('Failed to parse JSON:', error);
+            console.log('Received non-JSON message:', data);
+        }
+    });
+    
+
+    ws.on('close', () => {
+        sessions[sessionId].delete(ws);
+        if (sessions[sessionId].size === 0) {
+            delete sessions[sessionId];
+            console.log(`Session with ID ${sessionId} has ended.`);
+        }
+    });
+});
+
+function broadcastToSession(sessionId, message, senderSocket) {
+    sessions[sessionId].forEach(client => {
+        if (client !== senderSocket && client.readyState === WebSocket.OPEN) {
+            client.send(JSON.stringify(message));
+        }
+    });
+}
+
+server.listen(3128, () => {
+    console.log('Server started on port 3128');
+});
